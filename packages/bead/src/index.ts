@@ -9,6 +9,7 @@
 
 import type { SandboxOpts } from '@beadrun/sdk/sandbox';
 import { defineProvider, extendFromNowMs, InstanceSizeError } from '@computesdk/provider';
+import { commandOnWorker, createOnWorker, warmWorkers } from './io-pool';
 import { runE2BCommand, startE2BProcess } from './process';
 import { createNestedKvmSandbox } from './nested-kvm';
 import { sandboxFor, type E2BSandbox } from './sandbox';
@@ -158,9 +159,9 @@ const beadProvider = defineProvider<E2BSandbox, BeadConfig>({
             return opened(await createNestedKvmSandbox(config, options || {}, connectionOptions(config), templateOrSnapshot), config);
           }
           const Sandbox = sandboxFor(createOpts.domain);
-          const sandbox = templateOrSnapshot
-            ? await Sandbox.create(templateOrSnapshot, createOpts)
-            : await Sandbox.create(createOpts);
+          const sandbox = await (createOnWorker(createOpts, templateOrSnapshot) ?? (templateOrSnapshot
+            ? Sandbox.create(templateOrSnapshot, createOpts)
+            : Sandbox.create(createOpts)));
           if (!sandbox.sandboxId) throw new Error('bead create() returned a sandbox without an ID');
           return opened(sandbox, config);
         } catch (error) {
@@ -198,10 +199,12 @@ const beadProvider = defineProvider<E2BSandbox, BeadConfig>({
       },
 
       runCommand: (sandbox: E2BSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> =>
+        commandOnWorker(sandbox, command, options, configOf.get(sandbox)?.user) ??
         runE2BCommand(sandbox, command, options, configOf.get(sandbox)?.user),
 
       // envd streams output, takes stdin and signals processes itself.
       streamCommand: (sandbox: E2BSandbox, command: string, options: RunCommandOptions): Promise<CommandResult> =>
+        commandOnWorker(sandbox, command, options, configOf.get(sandbox)?.user) ??
         runE2BCommand(sandbox, command, options, configOf.get(sandbox)?.user),
 
       startProcess: (sandbox: E2BSandbox, command: string, options: StartProcessOptions) =>
@@ -330,7 +333,7 @@ function preconnect(config: BeadConfig): void {
   if (env('BEAD_PRECONNECT') === '0') return;
   try {
     const options = connectionOptions(config);
-    sandboxFor(options.domain).preconnect(options);
+    if (!warmWorkers(options)) sandboxFor(options.domain).preconnect(options);
   } catch {
   }
 }
